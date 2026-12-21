@@ -392,6 +392,10 @@
       'איריס סער':   '2026-08',
       'לירית מטלון': '2026-09',
     };
+    // מטפלים שמוציאים חשבונית (ומקבלים תוספת מע"מ) החל מחודש מסוים. חודשים קודמים לא משתנים.
+    const INVOICE_FROM_MONTH = {
+      'רותם פלדמוס': '2026-11',
+    };
     const ymKey = (m, y) => `${y}-${String(m).padStart(2,'0')}`;
     function therapistsForMonth(list, m, y, therapistData = {}) {
       const k = ymKey(m, y);
@@ -402,7 +406,11 @@
           const d = therapistData[t.id] || {};
           return !last || k <= last || num(d.hours) > 0 || num(d.bonus) > 0;
         })
-        .map(t => raise ? { ...t, therapistRate: t.therapistRate + raise, instituteProfit: t.instituteProfit - raise } : t);
+        .map(t => {
+          const inv = INVOICE_FROM_MONTH[t.name];
+          const r = raise ? { ...t, therapistRate: t.therapistRate + raise, instituteProfit: t.instituteProfit - raise } : t;
+          return inv && k >= inv ? { ...r, issuesInvoice: true } : r;
+        });
     }
 
     // ─── CALC PER MONTH ─────────────────────────────────────────────────────────

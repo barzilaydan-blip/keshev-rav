@@ -114,6 +114,10 @@
       'איריס סער':   '2026-08',
       'לירית מטלון': '2026-09',
     };
+    // מטפלים שמוציאים חשבונית (ומקבלים תוספת מע"מ) החל מחודש מסוים. חודשים קודמים לא משתנים.
+    const INVOICE_FROM_MONTH = {
+      'רותם פלדמוס': '2026-11',
+    };
     const ymKey = (m, y) => `${y}-${String(m).padStart(2,'0')}`;
     const rateRaiseFor = (m, y) => RATE_RAISES.reduce((s, r) => ymKey(m, y) >= r.from ? s + r.amount : s, 0);
     const therapistsForMonth = (list, m, y, therapistData = {}) => {
@@ -124,7 +128,11 @@
           const d = therapistData[t.id] || {};
           return !last || k <= last || num(d.hours) > 0 || num(d.bonus) > 0;
         })
-        .map(t => raise ? { ...t, therapistRate: t.therapistRate + raise, instituteProfit: t.instituteProfit - raise } : t);
+        .map(t => {
+          const inv = INVOICE_FROM_MONTH[t.name];
+          const r = raise ? { ...t, therapistRate: t.therapistRate + raise, instituteProfit: t.instituteProfit - raise } : t;
+          return inv && k >= inv ? { ...r, issuesInvoice: true } : r;
+        });
     };
 
     const fromStorage = (key, fallback) => {
@@ -555,7 +563,13 @@
       const cancelEdit = () => { setEditingId(null); };
       const saveEdit   = () => {
         // התעריף המוצג כולל את העלאת החודש — שומרים את תעריף הבסיס
-        onUpdateTherapists(therapists.map(t => t.id === editingId ? { ...editForm, therapistRate: +editForm.therapistRate - raise, instituteProfit: +editForm.instituteProfit + raise } : t));
+        // וסימון "חשבונית" שנקבע לפי חודש (INVOICE_FROM_MONTH) לא נשמר לתמיד, כדי לא לשנות חודשים קודמים
+        onUpdateTherapists(therapists.map(t => {
+          if (t.id !== editingId) return t;
+          const invByMonth = INVOICE_FROM_MONTH[t.name] && ymKey(month, year) >= INVOICE_FROM_MONTH[t.name];
+          return { ...editForm, therapistRate: +editForm.therapistRate - raise, instituteProfit: +editForm.instituteProfit + raise,
+                   issuesInvoice: invByMonth && editForm.issuesInvoice ? !!t.issuesInvoice : !!editForm.issuesInvoice };
+        }));
         setEditingId(null);
       };
 

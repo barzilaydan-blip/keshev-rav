@@ -131,6 +131,17 @@
 
   const catOf = t => rules[fbKey(merchantKey(t.desc, t.source))] || guessCategory(t.desc, t.type === 'income');
 
+  // חיוב כרטיס בדוח הבנק מוסתר רק אם פירוט הכרטיס שיובא מכסה אותו:
+  // חיוב חודשי = סה"כ הדוח באותו חודש; חיוב מחוץ למועד = סכום העסקאות שחויבו באותו יום.
+  const near = (a, b) => Math.abs(a - b) < 0.05;
+  const isCovered = t => {
+    if (!t.cardCharge) return false;
+    const cards = Object.values(tx).filter(x => x.source === 'card');
+    if (cards.some(x => x.month === t.month && x.billTotal && near(x.billTotal, t.amount))) return true;
+    const sameDay = cards.filter(x => x.chargeDate === t.date).reduce((a, x) => a + x.amount, 0);
+    return sameDay > 0 && near(sameDay, t.amount);
+  };
+
   // ── כניסה ──
   $('signInBtn').onclick = () =>
     auth.signInWithPopup(new firebase.auth.GoogleAuthProvider().setCustomParameters({ prompt: 'select_account' })).catch(() => {});
@@ -174,7 +185,7 @@
     let inc = 0, exp = 0; const byCat = {};
     Object.values(tx).filter(t => t.month === m).forEach(t => {
       const c = catOf(t);
-      if (c === 'לא להכליל') return;
+      if (c === 'לא להכליל' || isCovered(t)) return;
       if (t.type === 'income') inc += t.amount;
       else { exp += t.amount; byCat[c] = (byCat[c] || 0) + t.amount; }
     });
@@ -231,9 +242,11 @@
       const c = catOf(t);
       const opts = CATEGORIES.filter(o => t.type === 'income' ? (o === 'הכנסה' || o === 'לא להכליל') : o !== 'הכנסה');
       const [yy, mm, dd] = t.date.split('-');
-      return `<tr class="border-b border-slate-100 ${c === 'לא להכליל' ? 'opacity-40' : ''}">
+      const covered = isCovered(t);
+      const note = covered ? 'לא נספר — הפירוט מקובץ האשראי' : t.cardCharge ? 'חיוב כרטיס ללא פירוט — נספר כהוצאה' : t.note;
+      return `<tr class="border-b border-slate-100 ${c === 'לא להכליל' || covered ? 'opacity-40' : ''}">
         <td class="py-2 px-3 text-slate-500 whitespace-nowrap">${dd}.${mm}</td>
-        <td class="py-2 px-3 text-slate-800">${esc(t.desc)}${t.note ? `<span class="text-xs text-slate-400 mr-1">· ${esc(t.note)}</span>` : ''}</td>
+        <td class="py-2 px-3 text-slate-800">${esc(t.desc)}${note ? `<span class="text-xs text-slate-400 mr-1">· ${esc(note)}</span>` : ''}</td>
         <td class="py-2 px-3 text-center text-xs text-slate-500">${SOURCE[t.source] || ''}</td>
         <td class="py-2 px-3 text-center font-medium whitespace-nowrap ${t.type === 'income' ? 'text-emerald-600' : 'text-slate-800'}">${t.type === 'income' ? '+' : ''}${fmt2(t.amount)}</td>
         <td class="py-1 px-3"><select data-id="${esc(id)}" class="border border-slate-200 rounded-lg px-2 py-1 text-sm bg-white w-36">
@@ -256,15 +269,17 @@
       try {
         const res = parseWorkbook(XLSX, new Uint8Array(await f.arrayBuffer()));
         if (!res) { lines.push(`❌ ${f.name}: לא זוהה כקובץ של בנק הפועלים או ישראכרט`); continue; }
+        // תנועה שכבר קיימת נכתבת מחדש (מתעדכן החודש שלה); הסיווגים שמורים בנפרד ולא נפגעים
         let a = 0, e = 0;
         res.tx.forEach(t => {
-          if (tx[t.id] || updates[t.id]) { e++; return; }
-          const { id, ...rec } = t; updates[id] = rec; a++;
+          if (updates[t.id]) return;
+          if (tx[t.id]) e++; else a++;
+          const { id, ...rec } = t; updates[id] = rec;
           if (!newest || t.month > newest) newest = t.month;
         });
-        added += a; existing += e;
-        let line = `✓ ${f.name} (${res.kind === 'bank' ? 'בנק' : 'אשראי'}): ${a} חדשות` + (e ? `, ${e} כבר היו` : '');
-        if (res.skippedCard) line += ` · דולגו ${res.skippedCard} חיובי כרטיס (${fmt(res.skippedCardSum)}) — הפירוט שלהם מגיע מקובץ הכרטיס`;
+        added += a + e; existing += e;
+        let line = `✓ ${f.name} (${res.kind === 'bank' ? 'בנק' : 'אשראי'}): ${a} חדשות` + (e ? `, ${e} עודכנו` : '');
+        if (res.skippedCard) line += ` · ${res.skippedCard} חיובי כרטיס (${fmt(res.skippedCardSum)}) — לא ייספרו אם קובץ האשראי מפרט אותם`;
         lines.push(line);
       } catch (err) { lines.push(`❌ ${f.name}: שגיאה בקריאת הקובץ`); }
     }

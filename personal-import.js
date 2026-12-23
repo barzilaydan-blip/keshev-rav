@@ -84,7 +84,9 @@
       const action = norm(r[c.action]);
       const debit = money(r[c.debit]), credit = money(r[c.credit]);
       if (!debit && !credit) continue;
-      if (CARD_CHARGE.test(action)) { skippedCard++; skippedCardSum += debit - credit; continue; }
+      // חיוב כרטיס: נשמר מסומן. הדף מסתיר אותו רק אם פירוט הכרטיס שיובא מכסה אותו
+      const cardCharge = CARD_CHARGE.test(action) && debit > 0;
+      if (cardCharge) { skippedCard++; skippedCardSum += debit; }
       const forWhom = c.forWhom >= 0 ? scrub(r[c.forWhom]) : '';
       const desc = (/העברה|הפקדה|זיכוי|משיכה|העב'/.test(action) && forWhom) ? `${action} – ${forWhom}` : action;
       const isIncome = credit > 0 && !debit;
@@ -94,22 +96,39 @@
         amount: isIncome ? credit : debit,   // חיובי תמיד; הסוג קובע אם הכנסה
         type: isIncome ? 'income' : 'expense',
         note: '',
+        ...(cardCharge ? { cardCharge: true } : {}),
       });
     }
     return { kind: 'bank', tx: out, skippedCard, skippedCardSum };
   }
 
   // ── ישראכרט: מקטעים עם כותרת "שם בית עסק". נקלט רק מקטע שיש בו "סכום חיוב" ──
+  // חודש החיוב של הדוח, מהכותרת "פירוט עסקאות | נובמבר 2026"
+  const HEB_MONTHS = ['ינואר','פברואר','מרץ','אפריל','מאי','יוני','יולי','אוגוסט','ספטמבר','אוקטובר','נובמבר','דצמבר'];
+  const findBillMonth = rows => {
+    for (const r of rows.slice(0, 15)) for (const v of r) {
+      const m = norm(v).match(/^(\S+)\s+(\d{4})$/);
+      const i = m ? HEB_MONTHS.indexOf(m[1]) : -1;
+      if (i >= 0) return `${m[2]}-${pad(i + 1)}`;
+    }
+    return null;
+  };
+
   function parseCard(rows) {
     if (!rows.some(r => r.some(c => norm(c) === 'שם בית עסק'))) return null;
+    const billMonth = findBillMonth(rows);
     const out = [];
-    let c = null;
+    let c = null, billTotal = 0;
+    const totalRow = rows.find(r => r.some(x => /סה"כ לחיוב החודש/.test(norm(x))));
+    if (totalRow) billTotal = Math.max(...totalRow.map(money).filter(n => n > 0), 0);
     for (const r of rows) {
       const cells = r.map(norm);
       if (cells.includes('שם בית עסק')) {
         const ix = n => cells.indexOf(n);
-        c = ix('סכום חיוב') < 0 ? null   // "עסקאות שטרם נקלטו" — יגיעו בקובץ הבא
-          : { date: ix('תאריך רכישה'), name: ix('שם בית עסק'), charge: ix('סכום חיוב'), voucher: ix("מס' שובר"), note: ix('פירוט נוסף') };
+        // "עסקאות שטרם נקלטו" (בלי סכום חיוב) — יגיעו בקובץ הבא
+        c = ix('סכום חיוב') < 0 ? null
+          : { date: ix('תאריך רכישה'), name: ix('שם בית עסק'), charge: ix('סכום חיוב'), voucher: ix("מס' שובר"), note: ix('פירוט נוסף'),
+              bankDate: ix('חיוב בחשבון הבנק') };   // קיים רק ב"עסקאות בחיוב מחוץ למועד"
         continue;
       }
       if (!c) continue;
@@ -119,15 +138,18 @@
       if (!amount) continue;
       const note = c.note >= 0 ? norm(r[c.note]) : '';
       const voucher = c.voucher >= 0 ? norm(r[c.voucher]) : '';
-      // תשלומים: כל תשלום משויך לחודש שלו (חודש הרכישה + מספר התשלום − 1)
       const inst = note.match(/תשלום\s+(\d+)\s+מתוך\s+(\d+)/);
-      const month = (inst ? addMonths(date, +inst[1] - 1) : date).slice(0, 7);
+      // שיוך לפי חודש החיוב בבנק: חיוב מחוץ למועד — לפי תאריך החיוב שלו; חיוב חודשי — לפי חודש הדוח
+      const bankDate = c.bankDate >= 0 ? parseDate(r[c.bankDate]) : null;
+      const month = bankDate ? bankDate.slice(0, 7)
+        : billMonth || (inst ? addMonths(date, +inst[1] - 1) : date).slice(0, 7);
       const desc = norm(r[c.name]);
       out.push({
         id: fbKey(`c_${voucher || date + '_' + desc}_${inst ? inst[1] : 0}`),
         date, month, source: 'card', desc,
         amount, type: 'expense',   // זיכוי בכרטיס = סכום שלילי
         note: inst ? `תשלום ${inst[1]}/${inst[2]}` : (/הוראת קבע/.test(note) ? 'הוראת קבע' : ''),
+        ...(bankDate ? { chargeDate: bankDate } : billTotal ? { billTotal } : {}),
       });
     }
     return { kind: 'card', tx: out };
